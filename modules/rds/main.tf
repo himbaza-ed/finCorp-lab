@@ -17,7 +17,7 @@ resource "aws_db_subnet_group" "this" {
 }
 
 resource "aws_security_group" "this" {
-  name        = "${var.identifier}-rds-sg"
+  name_prefix = "${var.identifier}-rds-sg-"
   description = "Controls access to RDS instance ${var.identifier}"
   vpc_id      = var.vpc_id
 
