@@ -31,9 +31,19 @@ output "github_connection_arn" {
 # Primary database and backups
 ################################################################################
 
+output "primary_region" {
+  description = "Region of the primary database, pipeline and backup plan."
+  value       = var.primary_region
+}
+
 output "rds_identifier" {
   description = "Identifier of the primary database."
   value       = module.rds.identifier
+}
+
+output "rds_instance_arn" {
+  description = "ARN of the primary database; the DR drill backs it up and finds its copied recovery points by this ARN."
+  value       = module.rds.db_instance_arn
 }
 
 output "rds_endpoint" {
@@ -44,6 +54,11 @@ output "rds_endpoint" {
 output "rds_master_user_secret_arn" {
   description = "Secrets Manager secret holding the primary database's master password."
   value       = module.rds.master_user_secret_arn
+}
+
+output "backup_primary_vault_arn" {
+  description = "ARN of the primary-region backup vault, where the plan's recovery points land first."
+  value       = module.backup_dr.vault_arn
 }
 
 output "backup_plan_id" {
@@ -63,6 +78,11 @@ output "backup_role_arn" {
 output "dr_region" {
   description = "Region the database is restored into."
   value       = var.dr_region
+}
+
+output "dr_backup_vault_arn" {
+  description = "ARN of the DR-region vault that receives the cross-region copies."
+  value       = module.dr_target.vault_arn
 }
 
 output "dr_backup_vault_name" {
