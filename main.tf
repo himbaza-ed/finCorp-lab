@@ -10,6 +10,15 @@ locals {
   rds_family = "postgres${split(".", var.rds_engine_version)[0]}"
 }
 
+# Cross-variable validation needs Terraform 1.9 and this repo allows 1.5, so a
+# check block warns at plan time instead. A DR copy into the same region is no DR.
+check "dr_region_differs_from_primary" {
+  assert {
+    condition     = var.dr_region != var.primary_region
+    error_message = "dr_region (${var.dr_region}) must differ from primary_region (${var.primary_region}); the brief requires a cross-region copy and restore."
+  }
+}
+
 ################################################################################
 # Primary region
 ################################################################################
@@ -95,6 +104,14 @@ module "backup_dr" {
 
   # Every daily recovery point is copied to the vault in the DR region.
   destination_vault_arn = module.dr_target.vault_arn
+
+  # Recovery points are created by AWS Backup, not Terraform, so default_tags
+  # never reach them. The module sets these as recovery_point_tags so every
+  # backup can be attributed and cleaned up by tag in the shared account.
+  tags = {
+    Project    = var.project_name
+    CostCenter = var.cost_center
+  }
 }
 
 ################################################################################

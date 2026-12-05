@@ -51,8 +51,13 @@ Brief: <https://github.com/AmaliTech-Training-Academy/DevOps-Labs/blob/main/Arti
 Note: `rds_deletion_protection` defaults to true. The DR drill requires deleting the primary
 on purpose, so set it to false deliberately for the drill, then back to true.
 
-Note: nothing enforces that `dr_region` differs from `primary_region` (cross-variable
-validation needs Terraform 1.9; the repo allows 1.5). Keep them different.
+Note: a `check` block in root `main.tf` warns at plan time if `dr_region` equals
+`primary_region`. It warns rather than fails: cross-variable validation needs Terraform 1.9
+and the repo allows 1.5. Keep them different.
+
+Note: the root passes `Project`/`CostCenter` to `backup_dr` as `tags`, which the module sets
+as `recovery_point_tags`. Recovery points are created by AWS Backup, so `default_tags`
+never reach them.
 
 ## The three labs
 
@@ -87,7 +92,7 @@ description instead of the brief, and missed requirements the brief states expli
 - The `terraform {}` block goes in `versions.tf`, never in `main.tf`.
 - `required_version >= 1.5`, AWS provider `~> 5.0`.
 - The repo root holds only `providers.tf`, `variables.tf`, `versions.tf`, `outputs.tf` and
-  `main.tf`, which contains module calls and locals, no resource blocks.
+  `main.tf`, which contains module calls, locals and `check` blocks, no resource blocks.
 - `*.tfvars` is gitignored; `terraform.tfvars.example` is committed and documents the inputs.
 - Prefer hardcoding a security-critical setting over exposing it as a variable someone can
   set wrong (for example `storage_encrypted`, `publicly_accessible`, ECR tag immutability).
