@@ -1,0 +1,103 @@
+version: 0.2
+
+# Build, scan and push the application image.
+#
+# The brief requires the build to FAIL if High or Critical vulnerabilities are
+# found. That threshold is security-critical, so it is fixed here rather than
+# exposed as a variable. Two gates enforce it:
+#
+#   Gate 1 (before push): Trivy scans the local image. A failing image never
+#                         reaches ECR, so no vulnerable immutable tag is created.
+#   Gate 2 (after push):  ECR's scan-on-push findings are read back and the
+#                         build fails if they report any High or Critical.
+#
+# Environment variables supplied by the CodeBuild project:
+#   ECR_REPOSITORY_URL, ECR_REPOSITORY_NAME, CODEARTIFACT_DOMAIN,
+#   CODEARTIFACT_DOMAIN_OWNER, CODEARTIFACT_REPOSITORY, APP_PATH, TRIVY_VERSION
+# and by the pipeline's Build action:
+#   COMMIT_ID
+
+env:
+  shell: bash
+  variables:
+    FAIL_ON_SEVERITIES: "HIGH,CRITICAL"
+    DOCKER_BUILDKIT: "1"
+
+phases:
+  install:
+    commands:
+      - set -o pipefail
+      - |
+        echo "Installing Trivy ${TRIVY_VERSION}"
+        base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+        tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        cd /tmp
+        curl -sSfLO "${base}/${tarball}"
+        curl -sSfLO "${base}/trivy_${TRIVY_VERSION}_checksums.txt"
+        grep " ${tarball}\$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
+        tar -xzf "${tarball}" -C /usr/local/bin trivy
+        cd "${CODEBUILD_SRC_DIR}"
+        trivy --version
+
+  pre_build:
+    commands:
+      - |
+        COMMIT_ID="${COMMIT_ID:-${CODEBUILD_RESOLVED_SOURCE_VERSION:-}}"
+        if [ -z "${COMMIT_ID}" ]; then
+          echo "No commit ID available to tag the image with." >&2
+          exit 1
+        fi
+        export IMAGE_TAG="${COMMIT_ID:0:12}"
+        export IMAGE_URI="${ECR_REPOSITORY_URL}:${IMAGE_TAG}"
+        echo "Image: ${IMAGE_URI}"
+      - |
+        # Tags are immutable: a commit is built and pushed exactly once.
+        if aws ecr describe-images --repository-name "${ECR_REPOSITORY_NAME}" \
+             --image-ids imageTag="${IMAGE_TAG}" >/dev/null 2>&1; then
+          echo "Tag ${IMAGE_TAG} already exists in ${ECR_REPOSITORY_NAME}; immutable tags cannot be overwritten." >&2
+          echo "Push a new commit to build again." >&2
+          exit 1
+        fi
+      - aws ecr get-login-password | docker login --username AWS --password-stdin "${ECR_REPOSITORY_URL%%/*}"
+      - |
+        # pip resolves every dependency through CodeArtifact. The index URL
+        # carries a short-lived token, so it goes to the build as a BuildKit
+        # secret and is never written into an image layer or the build args.
+        token="$(aws codeartifact get-authorization-token \
+          --domain "${CODEARTIFACT_DOMAIN}" --domain-owner "${CODEARTIFACT_DOMAIN_OWNER}" \
+          --duration-seconds 900 --query authorizationToken --output text)"
+        endpoint="$(aws codeartifact get-repository-endpoint \
+          --domain "${CODEARTIFACT_DOMAIN}" --domain-owner "${CODEARTIFACT_DOMAIN_OWNER}" \
+          --repository "${CODEARTIFACT_REPOSITORY}" --format pypi \
+          --query repositoryEndpoint --output text)"
+        umask 077
+        printf 'https://aws:%s@%ssimple/' "${token}" "${endpoint#https://}" > /tmp/pip_index_url
+        unset token
+        echo "pip index: ${endpoint}simple/ (via CodeArtifact)"
+
+  build:
+    commands:
+      - docker build --secret id=pip_index_url,src=/tmp/pip_index_url -t "${IMAGE_URI}" "${APP_PATH}"
+      - rm -f /tmp/pip_index_url
+      - |
+        echo "Gate 1: Trivy scan for ${FAIL_ON_SEVERITIES} vulnerabilities before push"
+        trivy image --no-progress --exit-code 1 --severity "${FAIL_ON_SEVERITIES}" "${IMAGE_URI}"
+      - docker push "${IMAGE_URI}"
+      - |
+        echo "Gate 2: ECR scan-on-push findings for ${IMAGE_TAG}"
+        aws ecr wait image-scan-complete --repository-name "${ECR_REPOSITORY_NAME}" \
+          --image-id imageTag="${IMAGE_TAG}"
+        counts="$(aws ecr describe-image-scan-findings --repository-name "${ECR_REPOSITORY_NAME}" \
+          --image-id imageTag="${IMAGE_TAG}" \
+          --query 'imageScanFindings.findingSeverityCounts' --output json)"
+        echo "ECR finding counts: ${counts}"
+        blocking="$(echo "${counts}" | jq -r '((.HIGH // 0) + (.CRITICAL // 0))')"
+        if [ "${blocking}" -gt 0 ]; then
+          echo "ECR reports ${blocking} High/Critical vulnerabilities in ${IMAGE_URI}. Failing the build." >&2
+          exit 1
+        fi
+      - printf '{"imageUri":"%s","imageTag":"%s"}\n' "${IMAGE_URI}" "${IMAGE_TAG}" > imageDetail.json
+
+artifacts:
+  files:
+    - imageDetail.json
