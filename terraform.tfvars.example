@@ -1,12 +1,68 @@
 # Example variable values. Copy this file to terraform.tfvars and fill in real values:
 #   cp terraform.tfvars.example terraform.tfvars
 # terraform.tfvars is gitignored and must not be committed.
+#
+# Every variable is listed. Only cost_center has no default; the values below
+# are the defaults unless marked CHANGE-ME.
 
-# Project name, applied to every resource as the Project tag (defaults to "fincorp-lab").
+# -----------------------------------------------------------------------------
+# Project and tagging
+# -----------------------------------------------------------------------------
+
+# Project tag on every resource, and the prefix for resource names
+# (1-16 lowercase letters, digits and hyphens).
 project_name = "fincorp-lab"
 
-# AWS region to deploy into.
-aws_region = "us-east-1"
-
-# Cost center, applied to every resource as the CostCenter tag.
+# CostCenter tag on every resource. Required.
 cost_center = "CHANGE-ME"
+
+# -----------------------------------------------------------------------------
+# Regions (fixed by the brief: primary us-east-1, DR us-west-2)
+# -----------------------------------------------------------------------------
+
+primary_region = "us-east-1"
+dr_region      = "us-west-2"
+
+# -----------------------------------------------------------------------------
+# Networking (private subnets only; no NAT or internet gateway)
+# -----------------------------------------------------------------------------
+
+primary_vpc_cidr = "10.40.0.0/16"
+dr_vpc_cidr      = "10.41.0.0/16"
+
+# -----------------------------------------------------------------------------
+# Artifact pipeline
+# -----------------------------------------------------------------------------
+
+# GitHub repository and branch the pipeline builds.
+pipeline_source_repository = "himbaza-ed/finCorp-lab"
+pipeline_source_branch     = "main"
+
+# -----------------------------------------------------------------------------
+# Primary database (PostgreSQL)
+# -----------------------------------------------------------------------------
+
+rds_engine_version    = "16"
+rds_instance_class    = "db.t3.micro"
+rds_allocated_storage = 20
+
+# Multi-AZ doubles the instance cost. The brief's DR is cross-region, not Multi-AZ.
+rds_multi_az = false
+
+# Keep true. Set to false deliberately, and only for the DR drill, which deletes
+# the primary on purpose. Set it back to true afterwards.
+rds_deletion_protection = true
+
+# Days of RDS automated backups (point-in-time recovery), separate from AWS Backup.
+rds_backup_retention_period = 7
+
+# -----------------------------------------------------------------------------
+# AWS Backup (daily backup, copied to the DR region)
+# -----------------------------------------------------------------------------
+
+# Daily at 03:00 UTC.
+backup_schedule = "cron(0 3 * * ? *)"
+
+# Days to keep recovery points in the primary vault and the copies in the DR vault.
+backup_retention_days      = 35
+backup_copy_retention_days = 35

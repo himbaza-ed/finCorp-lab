@@ -23,16 +23,41 @@ Brief: <https://github.com/AmaliTech-Training-Academy/DevOps-Labs/blob/main/Arti
   ECR scan-on-push findings after push. The `HIGH,CRITICAL` threshold is hardcoded in the
   buildspec. The GitHub connection starts `PENDING` and must be activated once in the console.
 - `app/` — minimal Flask service the pipeline builds (Dockerfile, requirements.txt).
+- `modules/vpc/` — one VPC, two private subnets in two AZs, one route table (local route
+  only), default security group emptied. **No NAT gateway and no internet gateway, on
+  purpose**: nothing needs egress (RDS doesn't; CodeBuild runs outside the VPC), and a NAT
+  gateway is a standing monthly charge on a shared account.
+- `modules/dr-target/` — the DR-region landing zone: the destination `aws_backup_vault`
+  (supplies backup-dr's `destination_vault_arn`), a DB subnet group and a security group
+  for the restored database. Pre-built so the drill is one restore call, inside 30 minutes.
+- **Root wiring** (`providers.tf`, `main.tf`, `variables.tf`, `outputs.tf`):
+  - Two providers: default for `primary_region` (us-east-1) and `aws.dr` for `dr_region` (us-west-2).
+  - Primary: `vpc`, `ecr`, `codeartifact`, `rds`, `pipeline`, `backup_dr`.
+  - DR (`providers = { aws = aws.dr }`): `vpc_dr` and `dr_target`.
+  - RDS carries the tag `Backup = <project_name>-daily-dr`, which is what backup-dr selects
+    on. The value includes the project name so the plan can't select other teams' resources.
+  - RDS ingress is limited to the primary VPC's CIDR; the DR security group to the DR VPC's CIDR.
+  - CodeBuild stays out of the VPC (the pipeline module has no `vpc_config`).
+  - `rds_multi_az` defaults to false at the root (cost); cross-region DR doesn't depend on it.
+  - Outputs include everything the drill needs: DR vault name, subnet group, security
+    group, backup role ARN.
 
-**Not built yet — the brief requires all of these:**
+**Not built yet — the brief requires this:**
 
-- **Root wiring**: no module calls yet. Needs an aliased provider for the DR region and a
-  second `aws_backup_vault` there to supply `destination_vault_arn`.
-- **The DR drill**: deploy to us-east-1, copy backups to us-west-2, delete the primary,
-  restore in the second region. This is a runbook and evidence, not Terraform.
+- **The DR drill**: deploy to us-east-1, wait for a daily backup to be copied to us-west-2,
+  delete the primary, restore in us-west-2 from the copy. This is a runbook and evidence,
+  not Terraform. The restore command shape is in `modules/dr-target/README.md`.
 
-Note: `modules/rds` defaults `deletion_protection` to true. The DR drill requires deleting
-the primary on purpose, so that must be turned off deliberately when the time comes.
+Note: `rds_deletion_protection` defaults to true. The DR drill requires deleting the primary
+on purpose, so set it to false deliberately for the drill, then back to true.
+
+Note: a `check` block in root `main.tf` warns at plan time if `dr_region` equals
+`primary_region`. It warns rather than fails: cross-variable validation needs Terraform 1.9
+and the repo allows 1.5. Keep them different.
+
+Note: the root passes `Project`/`CostCenter` to `backup_dr` as `tags`, which the module sets
+as `recovery_point_tags`. Recovery points are created by AWS Backup, so `default_tags`
+never reach them.
 
 ## The three labs
 
@@ -66,7 +91,8 @@ description instead of the brief, and missed requirements the brief states expli
   `main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `README.md`.
 - The `terraform {}` block goes in `versions.tf`, never in `main.tf`.
 - `required_version >= 1.5`, AWS provider `~> 5.0`.
-- The repo root holds only `providers.tf`, `variables.tf`, `versions.tf` and module calls.
+- The repo root holds only `providers.tf`, `variables.tf`, `versions.tf`, `outputs.tf` and
+  `main.tf`, which contains module calls, locals and `check` blocks, no resource blocks.
 - `*.tfvars` is gitignored; `terraform.tfvars.example` is committed and documents the inputs.
 - Prefer hardcoding a security-critical setting over exposing it as a variable someone can
   set wrong (for example `storage_encrypted`, `publicly_accessible`, ECR tag immutability).
