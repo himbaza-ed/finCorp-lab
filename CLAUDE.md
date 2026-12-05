@@ -15,13 +15,17 @@ Brief: <https://github.com/AmaliTech-Training-Academy/DevOps-Labs/blob/main/Arti
   managed in Secrets Manager, ingress restricted (rejects any `/0`)
 - `modules/backup-dr/` — AWS Backup vault, daily plan, cross-region copy action, IAM role,
   tag-based selection. Takes `destination_vault_arn` as an input; does not create the DR vault.
+- `modules/codeartifact/` — domain, `*-npm-store` (public:npmjs) and `*-pypi-store` (public:pypi)
+  proxy repositories, and the repository builds consume, with both stores as upstreams.
+- `modules/pipeline/` — CodePipeline (V2) with a GitHub CodeStar connection source and a
+  CodeBuild project (`buildspec.yml`). Pulls pip dependencies through CodeArtifact, and
+  **fails the build on High/Critical vulnerabilities** at two gates: Trivy before push, and
+  ECR scan-on-push findings after push. The `HIGH,CRITICAL` threshold is hardcoded in the
+  buildspec. The GitHub connection starts `PENDING` and must be activated once in the console.
+- `app/` — minimal Flask service the pipeline builds (Dockerfile, requirements.txt).
 
 **Not built yet — the brief requires all of these:**
 
-- **CodeArtifact** as the upstream proxy for npm/pip. No module exists.
-- **The pipeline itself** (CodePipeline, Jenkins, or GitHub Actions). No module exists.
-- **The build gate**: the brief states the build *must fail* on High/Critical vulnerabilities.
-  `scan_on_push` produces findings; nothing yet acts on them. This is an explicit requirement.
 - **Root wiring**: no module calls yet. Needs an aliased provider for the DR region and a
   second `aws_backup_vault` there to supply `destination_vault_arn`.
 - **The DR drill**: deploy to us-east-1, copy backups to us-west-2, delete the primary,
