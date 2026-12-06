@@ -47,8 +47,14 @@ Brief: <https://github.com/AmaliTech-Training-Academy/DevOps-Labs/blob/main/Arti
   with the pre-built subnet group and security group, available (T1, RTO = T1 − T0 < 30 min),
   tag the restored instance, and clean up. Every delete is guarded by a `Project` tag check.
 
+- `README.md` — the project's entry point: how each brief requirement is met, architecture and
+  flow diagrams (Mermaid), security notes, layout, how to deploy, configuration, teardown and
+  known limitations.
+
 **Not done yet — the brief requires this:**
 
+- The submission is currently **code only**: by the repo owner's decision (2026-12-06), nothing
+  has been deployed yet.
 - **Running the drill and capturing the evidence** for the documentation and live walkthrough.
   It needs `terraform apply` and real AWS calls, so it is the repo owner's to run. The runbook's
   restore-metadata step (`get-recovery-point-restore-metadata` + `jq`) has not been exercised
