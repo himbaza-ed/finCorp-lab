@@ -42,11 +42,17 @@ Brief: <https://github.com/AmaliTech-Training-Academy/DevOps-Labs/blob/main/Arti
   - Outputs include everything the drill needs: DR vault name, subnet group, security
     group, backup role ARN.
 
-**Not built yet — the brief requires this:**
+- `docs/dr-drill-runbook.md` — the DR drill, step by step: on-demand backup and copy (or the
+  scheduled one), confirm the copy in us-west-2, delete the primary (T0), restore from the copy
+  with the pre-built subnet group and security group, available (T1, RTO = T1 − T0 < 30 min),
+  tag the restored instance, and clean up. Every delete is guarded by a `Project` tag check.
 
-- **The DR drill**: deploy to us-east-1, wait for a daily backup to be copied to us-west-2,
-  delete the primary, restore in us-west-2 from the copy. This is a runbook and evidence,
-  not Terraform. The restore command shape is in `modules/dr-target/README.md`.
+**Not done yet — the brief requires this:**
+
+- **Running the drill and capturing the evidence** for the documentation and live walkthrough.
+  It needs `terraform apply` and real AWS calls, so it is the repo owner's to run. The runbook's
+  restore-metadata step (`get-recovery-point-restore-metadata` + `jq`) has not been exercised
+  against AWS yet; check `restore-metadata.json` before starting the restore.
 
 Note: `rds_deletion_protection` defaults to true. The DR drill requires deleting the primary
 on purpose, so set it to false deliberately for the drill, then back to true.
