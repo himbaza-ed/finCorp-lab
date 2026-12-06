@@ -31,6 +31,11 @@ output "github_connection_arn" {
 # Primary database and backups
 ################################################################################
 
+output "project_name" {
+  description = "Project name, the value of every resource's Project tag; the DR runbook's delete guards compare against it."
+  value       = var.project_name
+}
+
 output "primary_region" {
   description = "Region of the primary database, pipeline and backup plan."
   value       = var.primary_region

@@ -32,14 +32,16 @@ Waiting for a backup and its cross-region copy happens **before** T0 and is not 
 
 ## Before you start
 
-- Run the commands from a shell with the AWS CLI v2, `jq` and credentials for the lab account.
-  [AWS CloudShell](https://console.aws.amazon.com/cloudshell/) in us-east-1 has all three.
+- Run the commands in **bash** with the AWS CLI v2, `jq` and credentials for the lab account.
+  [AWS CloudShell](https://console.aws.amazon.com/cloudshell/) in us-east-1 has all of these,
+  and bash is its default shell. Some blocks use bash-only syntax, so don't paste them into `sh`.
+- Run the blocks in order in **one** shell session: later blocks use variables earlier ones set.
 - `terraform apply` has completed, and you are in the repo root (or have the outputs copied).
 - **Applying and deleting are your decisions.** This runbook only describes the commands.
 
 Load every value the drill needs from Terraform's outputs:
 
-```sh
+```bash
 export PRIMARY_REGION="$(terraform output -raw primary_region)"
 export DR_REGION="$(terraform output -raw dr_region)"
 
@@ -55,9 +57,9 @@ export DR_VAULT="$(terraform output -raw dr_backup_vault_name)"
 export DR_SUBNET_GROUP="$(terraform output -raw dr_db_subnet_group_name)"
 export DR_SG="$(terraform output -raw dr_security_group_id)"
 
-# The project prefix (fincorp-lab-primary -> fincorp-lab). Destructive steps only run when a
-# resource's Project tag equals this.
-export PROJECT="${DB_ID%-primary}"
+# The value of every resource's Project tag. Destructive steps only run when a resource's
+# Project tag equals this.
+export PROJECT="$(terraform output -raw project_name)"
 
 # The restored database's identifier. It must not already exist in us-west-2.
 export RESTORED_ID="${PROJECT}-restored"
@@ -66,12 +68,19 @@ export RESTORED_ID="${PROJECT}-restored"
 export COST_CENTER="$(aws rds list-tags-for-resource --region "$PRIMARY_REGION" --resource-name "$DB_ARN" \
   --query 'TagList[?Key==`CostCenter`].Value | [0]' --output text)"
 
-env | grep -E '^(PRIMARY|DR|DB|BACKUP|RESTORED)_' | sort
+env | grep -E '^(PRIMARY|DR|DB|BACKUP|RESTORED|PROJECT|COST_CENTER)(_|=)' | sort
+
+for v in PROJECT COST_CENTER DB_ARN DR_VAULT_ARN BACKUP_ROLE_ARN; do
+  case "${!v}" in ""|None) echo "WARNING: $v is empty or None. Fix this before going on." ;; esac
+done
 ```
+
+Check the printed `PROJECT` and `COST_CENTER` values: the delete guards and the restored
+database's tags depend on them.
 
 Sanity check: the primary exists, is tagged for this project, and is marked for backup:
 
-```sh
+```bash
 aws rds describe-db-instances --region "$PRIMARY_REGION" --db-instance-identifier "$DB_ID" \
   --query 'DBInstances[0].{id:DBInstanceIdentifier,status:DBInstanceStatus,encrypted:StorageEncrypted,public:PubliclyAccessible,deletionProtection:DeletionProtection}'
 
@@ -96,43 +105,66 @@ After it has run, skip to [Confirm the copy is in us-west-2](#confirm-the-copy-i
 An on-demand backup does **not** run the plan's copy action, so you start the copy yourself.
 Both get a 7-day lifecycle so drill-only recovery points don't pile up.
 
-```sh
+Each step runs only if the one before it succeeded. A refused `start-*` call, a failed job, or
+a state that can't be read stops it with a message instead of looping or carrying on.
+
+```bash
 # 1. Back up the primary into the primary vault.
+BACKUP_OK=""
 BACKUP_JOB_ID="$(aws backup start-backup-job --region "$PRIMARY_REGION" \
   --backup-vault-name "$PRIMARY_VAULT" \
   --resource-arn "$DB_ARN" \
   --iam-role-arn "$BACKUP_ROLE_ARN" \
   --lifecycle DeleteAfterDays=7 \
   --query BackupJobId --output text)"
-echo "Backup job: $BACKUP_JOB_ID"
+echo "Backup job: ${BACKUP_JOB_ID:-<none>}"
 
-# Wait until it reports COMPLETED (FAILED, ABORTED or EXPIRED means stop and investigate).
-while :; do
-  STATE="$(aws backup describe-backup-job --region "$PRIMARY_REGION" --backup-job-id "$BACKUP_JOB_ID" --query State --output text)"
-  echo "$(date -u +%H:%M:%S) $STATE"
-  case "$STATE" in COMPLETED) break ;; FAILED|ABORTED|EXPIRED) echo "Backup job $STATE: stop here."; break ;; esac
-  sleep 30
-done
+if [ -z "$BACKUP_JOB_ID" ] || [ "$BACKUP_JOB_ID" = "None" ]; then
+  echo "start-backup-job was refused (see the error above): stop here."
+else
+  while :; do
+    STATE="$(aws backup describe-backup-job --region "$PRIMARY_REGION" --backup-job-id "$BACKUP_JOB_ID" --query State --output text)"
+    echo "$(date -u +%H:%M:%S) ${STATE:-<unreadable>}"
+    case "$STATE" in
+      COMPLETED) BACKUP_OK=1; break ;;
+      FAILED|ABORTED|EXPIRED|"") echo "Backup job ${STATE:-state unreadable}: stop here."; break ;;
+    esac
+    sleep 30
+  done
+fi
+```
 
-SOURCE_RP_ARN="$(aws backup describe-backup-job --region "$PRIMARY_REGION" --backup-job-id "$BACKUP_JOB_ID" \
-  --query RecoveryPointArn --output text)"
+```bash
+# 2. Copy that recovery point to the DR vault. Runs only if step 1 completed.
+COPY_OK=""
+if [ -z "$BACKUP_OK" ]; then
+  echo "The backup did not complete: not starting the copy."
+else
+  SOURCE_RP_ARN="$(aws backup describe-backup-job --region "$PRIMARY_REGION" --backup-job-id "$BACKUP_JOB_ID" \
+    --query RecoveryPointArn --output text)"
+  COPY_JOB_ID="$(aws backup start-copy-job --region "$PRIMARY_REGION" \
+    --recovery-point-arn "$SOURCE_RP_ARN" \
+    --source-backup-vault-name "$PRIMARY_VAULT" \
+    --destination-backup-vault-arn "$DR_VAULT_ARN" \
+    --iam-role-arn "$BACKUP_ROLE_ARN" \
+    --lifecycle DeleteAfterDays=7 \
+    --query CopyJobId --output text)"
+  echo "Copy job: ${COPY_JOB_ID:-<none>}"
 
-# 2. Copy that recovery point to the DR vault.
-COPY_JOB_ID="$(aws backup start-copy-job --region "$PRIMARY_REGION" \
-  --recovery-point-arn "$SOURCE_RP_ARN" \
-  --source-backup-vault-name "$PRIMARY_VAULT" \
-  --destination-backup-vault-arn "$DR_VAULT_ARN" \
-  --iam-role-arn "$BACKUP_ROLE_ARN" \
-  --lifecycle DeleteAfterDays=7 \
-  --query CopyJobId --output text)"
-echo "Copy job: $COPY_JOB_ID"
-
-while :; do
-  STATE="$(aws backup describe-copy-job --region "$PRIMARY_REGION" --copy-job-id "$COPY_JOB_ID" --query CopyJob.State --output text)"
-  echo "$(date -u +%H:%M:%S) $STATE"
-  case "$STATE" in COMPLETED) break ;; FAILED) echo "Copy job FAILED: stop here."; break ;; esac
-  sleep 30
-done
+  if [ -z "$COPY_JOB_ID" ] || [ "$COPY_JOB_ID" = "None" ]; then
+    echo "start-copy-job was refused (see the error above): stop here."
+  else
+    while :; do
+      STATE="$(aws backup describe-copy-job --region "$PRIMARY_REGION" --copy-job-id "$COPY_JOB_ID" --query CopyJob.State --output text)"
+      echo "$(date -u +%H:%M:%S) ${STATE:-<unreadable>}"
+      case "$STATE" in
+        COMPLETED) COPY_OK=1; break ;;
+        FAILED|ABORTED|"") echo "Copy job ${STATE:-state unreadable}: stop here."; break ;;
+      esac
+      sleep 30
+    done
+  fi
+fi
 ```
 
 **Evidence:** the backup and copy job IDs, and the `COMPLETED` lines with their timestamps.
@@ -142,7 +174,7 @@ done
 Find the newest completed recovery point for this database in the DR vault. This is what you
 restore from.
 
-```sh
+```bash
 export DR_RP_ARN="$(aws backup list-recovery-points-by-backup-vault --region "$DR_REGION" \
   --backup-vault-name "$DR_VAULT" \
   --by-resource-arn "$DB_ARN" \
@@ -202,19 +234,24 @@ Then plan and apply, and check that the plan changes only `deletion_protection` 
 ### 2.2 Check the target, then delete it
 
 The delete runs only if the instance's `Project` tag equals `$PROJECT`. If the check fails,
-nothing is deleted.
+nothing is deleted. T0 is recorded only once AWS has accepted the delete, so a refused delete
+(for example, deletion protection still on) records no T0.
 
-```sh
+```bash
+T0=""
 PROJECT_TAG="$(aws rds list-tags-for-resource --region "$PRIMARY_REGION" --resource-name "$DB_ARN" \
   --query 'TagList[?Key==`Project`].Value | [0]' --output text)"
 echo "Project tag on $DB_ID: $PROJECT_TAG (expected $PROJECT)"
 
-if [ -n "$PROJECT" ] && [ "$PROJECT_TAG" = "$PROJECT" ]; then
-  export T0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "T0 = $T0"
-  aws rds delete-db-instance --region "$PRIMARY_REGION" \
-    --db-instance-identifier "$DB_ID" \
-    --skip-final-snapshot \
-    --delete-automated-backups
+if [ -n "$PROJECT" ] && [ "$PROJECT" != "None" ] && [ "$PROJECT_TAG" = "$PROJECT" ]; then
+  if aws rds delete-db-instance --region "$PRIMARY_REGION" \
+       --db-instance-identifier "$DB_ID" \
+       --skip-final-snapshot \
+       --delete-automated-backups; then
+    export T0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "T0 = $T0"
+  else
+    echo "delete-db-instance was refused (see the error above): T0 not recorded."
+  fi
 else
   echo "Tag mismatch: NOT deleting $DB_ID."
 fi
@@ -230,50 +267,82 @@ one in Phase 4.
 
 ### 3.1 Build the restore settings
 
-Start from the recovery point's own restore metadata, then make it fit the DR region: the
-pre-built subnet group and security group, private, single-AZ, and none of the us-east-1-only
-settings (availability zone, parameter group, option group), which don't exist in us-west-2.
+Start from the recovery point's own restore metadata, then make it fit the DR region:
 
-```sh
+- the pre-built subnet group and security group, private and single-AZ;
+- **deletion protection off**, so Phase 5 can clean it up (the backup was taken while the
+  primary had protection on, and the restored instance would otherwise inherit it);
+- none of the us-east-1-only settings (availability zone, parameter group, option group), which
+  don't exist in us-west-2;
+- no `DBName`: RDS doesn't accept it when restoring PostgreSQL from a snapshot. The database
+  comes back with the name it had.
+
+```bash
 aws backup get-recovery-point-restore-metadata --region "$DR_REGION" \
   --backup-vault-name "$DR_VAULT" --recovery-point-arn "$DR_RP_ARN" \
   --query RestoreMetadata --output json \
 | jq --arg id "$RESTORED_ID" --arg sng "$DR_SUBNET_GROUP" --arg sg "$DR_SG" '
-    del(.AvailabilityZone, .DBParameterGroupName, .OptionGroupName)
+    del(.AvailabilityZone, .DBParameterGroupName, .OptionGroupName, .DBName)
     + {
         DBInstanceIdentifier: $id,
         DBSubnetGroupName:    $sng,
         VpcSecurityGroupIds:  ([$sg] | tojson),
         MultiAZ:              "false",
-        PubliclyAccessible:   "false"
+        PubliclyAccessible:   "false",
+        DeletionProtection:   "false"
       }' > restore-metadata.json
 
 cat restore-metadata.json
 ```
 
 Read `restore-metadata.json` before going on. The identifier, subnet group and security group
-must be the DR ones, and `PubliclyAccessible` must be `"false"`.
+must be the DR ones, and `PubliclyAccessible` and `DeletionProtection` must be `"false"`.
 
 ### 3.2 Start the restore
 
-```sh
+T1 is recorded only when the restore job completed **and** the instance reports available. A
+refused or failed restore records no T1, so it can't produce a false RTO.
+
+```bash
+RESTORE_OK=""; T1=""
 RESTORE_JOB_ID="$(aws backup start-restore-job --region "$DR_REGION" \
   --recovery-point-arn "$DR_RP_ARN" \
   --iam-role-arn "$BACKUP_ROLE_ARN" \
   --resource-type RDS \
   --metadata file://restore-metadata.json \
   --query RestoreJobId --output text)"
-echo "Restore job: $RESTORE_JOB_ID"
+echo "Restore job: ${RESTORE_JOB_ID:-<none>}"
 
-while :; do
-  STATE="$(aws backup describe-restore-job --region "$DR_REGION" --restore-job-id "$RESTORE_JOB_ID" --query Status --output text)"
-  echo "$(date -u +%H:%M:%S) $STATE"
-  case "$STATE" in COMPLETED) break ;; FAILED|ABORTED) aws backup describe-restore-job --region "$DR_REGION" --restore-job-id "$RESTORE_JOB_ID" --query StatusMessage; echo "Restore job $STATE: stop here."; break ;; esac
-  sleep 30
-done
+if [ -z "$RESTORE_JOB_ID" ] || [ "$RESTORE_JOB_ID" = "None" ]; then
+  echo "start-restore-job was refused (see the error above): stop here. T1 not recorded."
+else
+  while :; do
+    STATE="$(aws backup describe-restore-job --region "$DR_REGION" --restore-job-id "$RESTORE_JOB_ID" --query Status --output text)"
+    echo "$(date -u +%H:%M:%S) ${STATE:-<unreadable>}"
+    case "$STATE" in
+      COMPLETED) RESTORE_OK=1; break ;;
+      FAILED|ABORTED|"")
+        aws backup describe-restore-job --region "$DR_REGION" --restore-job-id "$RESTORE_JOB_ID" --query StatusMessage
+        echo "Restore job ${STATE:-state unreadable}: stop here. T1 not recorded."; break ;;
+    esac
+    sleep 30
+  done
+fi
 
-aws rds wait db-instance-available --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID"
-export T1="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "T1 = $T1"
+if [ -n "$RESTORE_OK" ]; then
+  if aws rds wait db-instance-available --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID"; then
+    export T1="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "T1 = $T1"
+  else
+    echo "The wait timed out or failed: T1 not recorded. Run the wait block below."
+  fi
+fi
+```
+
+If the wait timed out while the instance was still coming up, wait again and record T1 then:
+
+```bash
+aws rds wait db-instance-available --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID" \
+  && { export T1="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "T1 = $T1"; }
 ```
 
 The backup role is the one Terraform created for the plan. IAM roles are global, and it has
@@ -287,7 +356,7 @@ be under 30 minutes.
 The restored instance was created by AWS Backup, not Terraform, so it is **untagged and not in
 Terraform state**. Tag it straight away so it can be found and cleaned up in the shared account:
 
-```sh
+```bash
 RESTORED_ARN="$(aws rds describe-db-instances --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID" \
   --query 'DBInstances[0].DBInstanceArn' --output text)"
 
@@ -300,14 +369,14 @@ aws rds add-tags-to-resource --region "$DR_REGION" --resource-name "$RESTORED_AR
 Give it a master password managed by Secrets Manager in us-west-2 (the us-east-1 secret went
 with the primary):
 
-```sh
+```bash
 aws rds modify-db-instance --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID" \
   --manage-master-user-password --apply-immediately
 ```
 
 Record the restored database's state:
 
-```sh
+```bash
 aws rds describe-db-instances --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID" \
   --query 'DBInstances[0].{id:DBInstanceIdentifier,status:DBInstanceStatus,engine:Engine,version:EngineVersion,db:DBName,encrypted:StorageEncrypted,public:PubliclyAccessible,subnetGroup:DBSubnetGroup.DBSubnetGroupName,endpoint:Endpoint.Address,created:InstanceCreateTime}'
 ```
@@ -340,9 +409,11 @@ in us-west-2 make good walkthrough material alongside these outputs.
 ### 5.1 Delete the restored database
 
 It is outside Terraform, so `terraform destroy` will not remove it. The delete runs only if it
-carries both `Project = $PROJECT` and `Purpose = dr-drill`, the tags Phase 4 put on it:
+carries both `Project = $PROJECT` and `Purpose = dr-drill`, the tags Phase 4 put on it. If it
+still has deletion protection on (Phase 3.1 turns it off, but check), the same guarded block
+turns it off first, so cleanup can't leave a billed instance behind:
 
-```sh
+```bash
 RESTORED_ARN="$(aws rds describe-db-instances --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID" \
   --query 'DBInstances[0].DBInstanceArn' --output text)"
 TAGS="$(aws rds list-tags-for-resource --region "$DR_REGION" --resource-name "$RESTORED_ARN" --output json)"
@@ -350,7 +421,15 @@ R_PROJECT="$(jq -r '.TagList[] | select(.Key=="Project") | .Value' <<<"$TAGS")"
 R_PURPOSE="$(jq -r '.TagList[] | select(.Key=="Purpose") | .Value' <<<"$TAGS")"
 echo "$RESTORED_ID: Project=$R_PROJECT Purpose=$R_PURPOSE"
 
-if [ -n "$PROJECT" ] && [ "$R_PROJECT" = "$PROJECT" ] && [ "$R_PURPOSE" = "dr-drill" ]; then
+if [ -n "$PROJECT" ] && [ "$PROJECT" != "None" ] && [ "$R_PROJECT" = "$PROJECT" ] && [ "$R_PURPOSE" = "dr-drill" ]; then
+  PROTECTED="$(aws rds describe-db-instances --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID" \
+    --query 'DBInstances[0].DeletionProtection' --output text)"
+  if [ "$PROTECTED" = "True" ]; then
+    echo "Deletion protection is on: turning it off first."
+    aws rds modify-db-instance --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID" \
+      --no-deletion-protection --apply-immediately >/dev/null \
+    && aws rds wait db-instance-available --region "$DR_REGION" --db-instance-identifier "$RESTORED_ID"
+  fi
   aws rds delete-db-instance --region "$DR_REGION" \
     --db-instance-identifier "$RESTORED_ID" \
     --skip-final-snapshot \
@@ -384,7 +463,11 @@ The vaults can't be deleted while they hold recovery points, which is intentiona
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | `DR_RP_ARN` is `None` | No copy in the DR vault yet | Wait for the copy job, or run Phase 1 Option B. Do not delete the primary. |
-| `delete-db-instance` refuses: deletion protection | Step 2.1 not applied | Apply `rds_deletion_protection = false`, then retry |
-| Restore job `FAILED`, invalid parameter | A us-east-1-only key is still in the metadata | Read `StatusMessage`, remove that key from `restore-metadata.json`, start a new restore job |
+| A `start-*` call prints an error and the block says it was refused | Wrong role, vault or ARN, or (for the restore) a metadata key AWS rejects outright | Read the CLI error. Check the variables from "Before you start". For the restore, fix `restore-metadata.json` and rerun 3.2 |
+| A wait loop stops with "state unreadable" | `describe-*` failed, e.g. expired credentials | Refresh credentials and rerun that block. The job keeps running in AWS |
+| Phase 2 delete refused: deletion protection | Step 2.1 not applied | Apply `rds_deletion_protection = false`, then rerun 2.2. No T0 was recorded |
+| Restore job `FAILED`, invalid parameter | A us-east-1-only key, or `DBName`, is still in the metadata | Read `StatusMessage`, remove that key from `restore-metadata.json`, rerun 3.2 |
 | Restore job `FAILED`, subnet group or security group | The DR resources don't match the metadata | Check `DR_SUBNET_GROUP` and `DR_SG` against `terraform output` |
-| `wait db-instance-available` times out | Restore still in progress | Run the wait again; T1 is when it reports available |
+| `wait db-instance-available` times out | Restore still in progress | Run the follow-up wait block in 3.2; T1 is when it reports available |
+| Phase 5.1 delete refused: deletion protection | Restored instance inherited it | The 5.1 block turns it off when it sees it; if it was refused anyway, rerun 5.1 |
+| `COST_CENTER` printed as `None` | The primary has no `CostCenter` tag | Stop and fix the tagging (`cost_center` in `terraform.tfvars`) before the drill |
