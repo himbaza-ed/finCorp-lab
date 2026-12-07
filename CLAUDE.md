@@ -47,6 +47,10 @@ Brief: <https://github.com/AmaliTech-Training-Academy/DevOps-Labs/blob/main/Arti
   with the pre-built subnet group and security group, available (T1, RTO = T1 − T0 < 30 min),
   tag the restored instance, and clean up. Every delete is guarded by a `Project` tag check.
 
+- `docs/diagrams/architecture.py` — the architecture diagram as code (Python `diagrams`, official
+  AWS icons), rendered to `docs/diagrams/architecture.png` and shown in the README. Regenerate it
+  when the architecture changes: `uv run --no-project --python 3.12 --with diagrams python
+  docs/diagrams/architecture.py` (needs Graphviz on `PATH`).
 - `README.md` — the project's entry point: how each brief requirement is met, architecture and
   flow diagrams (Mermaid), security notes, layout, how to deploy, configuration, teardown and
   known limitations.
