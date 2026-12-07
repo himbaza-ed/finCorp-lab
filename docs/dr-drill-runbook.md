@@ -36,7 +36,7 @@ Waiting for a backup and its cross-region copy happens **before** T0 and is not 
   [AWS CloudShell](https://console.aws.amazon.com/cloudshell/) in us-east-1 has all of these,
   and bash is its default shell. Some blocks use bash-only syntax, so don't paste them into `sh`.
 - Run the blocks in order in **one** shell session: later blocks use variables earlier ones set.
-- `terraform apply` has completed, and you are in the repo root (or have the outputs copied).
+- `terraform apply` has completed, and you are in the `terraform/` directory, where its state is (or have the outputs copied).
 - **Applying and deleting are your decisions.** This runbook only describes the commands.
 
 Load every value the drill needs from Terraform's outputs:
@@ -222,7 +222,7 @@ same database name, engine and encryption, restored from the copied recovery poi
 ### 2.1 Turn off deletion protection, deliberately
 
 The primary has deletion protection on by default. Turn it off through Terraform, so code and
-reality stay in step. In `terraform.tfvars`:
+reality stay in step. In `terraform/terraform.tfvars`:
 
 ```hcl
 rds_deletion_protection = false
@@ -444,7 +444,7 @@ Its Secrets Manager secret is deleted with it.
 ### 5.2 Bring the primary back
 
 Terraform state still lists the deleted primary, so the next plan shows it being created again.
-Set deletion protection back on in `terraform.tfvars`:
+Set deletion protection back on in `terraform/terraform.tfvars`:
 
 ```hcl
 rds_deletion_protection = true
@@ -470,4 +470,4 @@ The vaults can't be deleted while they hold recovery points, which is intentiona
 | Restore job `FAILED`, subnet group or security group | The DR resources don't match the metadata | Check `DR_SUBNET_GROUP` and `DR_SG` against `terraform output` |
 | `wait db-instance-available` times out | Restore still in progress | Run the follow-up wait block in 3.2; T1 is when it reports available |
 | Phase 5.1 delete refused: deletion protection | Restored instance inherited it | The 5.1 block turns it off when it sees it; if it was refused anyway, rerun 5.1 |
-| `COST_CENTER` printed as `None` | The primary has no `CostCenter` tag | Stop and fix the tagging (`cost_center` in `terraform.tfvars`) before the drill |
+| `COST_CENTER` printed as `None` | The primary has no `CostCenter` tag | Stop and fix the tagging (`cost_center` in `terraform/terraform.tfvars`) before the drill |

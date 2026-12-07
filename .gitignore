@@ -20,3 +20,7 @@ terraform.rc
 # Orca tooling
 .worktreeinclude
 orca.yaml
+
+# AI agent instructions (kept locally, not part of the submission)
+CLAUDE.md
+.claude/

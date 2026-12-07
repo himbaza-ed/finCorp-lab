@@ -6,9 +6,9 @@ Terraform for both, plus the application the pipeline builds and the runbook for
 
 Lab brief: [FinCorp.md](https://github.com/AmaliTech-Training-Academy/DevOps-Labs/blob/main/Artifact%20management/FinCorp.md)
 
-> **Status:** the code is complete and checked (`terraform fmt` and `terraform validate` pass on
-> the root and every module). It has **not been deployed**: no `plan`, `apply` or AWS call has
-> been run. [Deploying](#deploying) and the [DR drill runbook](docs/dr-drill-runbook.md) describe
+> **Status:** the code is complete and checked: `terraform fmt` and `terraform validate` pass on
+> the root and every module, and a GitHub Actions workflow runs both on every pull request. It
+> has **not been deployed**: no `plan`, `apply` or AWS call has been run. [Deploying](#deploying) and the [DR drill runbook](docs/dr-drill-runbook.md) describe
 > how to run it.
 
 ## Contents
@@ -28,15 +28,15 @@ Lab brief: [FinCorp.md](https://github.com/AmaliTech-Training-Academy/DevOps-Lab
 
 | Brief requirement | How | Where |
 |---|---|---|
-| AWS CodeArtifact as an upstream proxy for npm and pip | One CodeArtifact domain with an npm store (`public:npmjs`) and a PyPI store (`public:pypi`), both upstreams of the repository builds read from | [`modules/codeartifact`](modules/codeartifact) |
-| A pipeline that builds the app and pushes the Docker image to ECR | CodePipeline (GitHub source) → CodeBuild builds `app/` and pushes it to ECR | [`modules/pipeline`](modules/pipeline), [`app/`](app) |
-| ECR with Image Scanning on | `scan_on_push = true` | [`modules/ecr`](modules/ecr) |
-| ECR with Tag Immutability on | `image_tag_mutability = "IMMUTABLE"`, hardcoded; images are tagged with the commit ID | [`modules/ecr`](modules/ecr) |
-| **The build must fail on High or Critical vulnerabilities** | Two gates in the buildspec, threshold hardcoded to `HIGH,CRITICAL`: Trivy scans before the push, then ECR's scan-on-push findings are checked after it | [`modules/pipeline/buildspec.yml`](modules/pipeline/buildspec.yml) |
-| RDS database in us-east-1 | Encrypted, private PostgreSQL in two private subnets, password in Secrets Manager | [`modules/rds`](modules/rds), [`modules/vpc`](modules/vpc) |
-| AWS Backup daily snapshots, copied to us-west-2 | Daily plan (03:00 UTC) with a `copy_action` to a vault in us-west-2 | [`modules/backup-dr`](modules/backup-dr), [`modules/dr-target`](modules/dr-target) |
+| AWS CodeArtifact as an upstream proxy for npm and pip | One CodeArtifact domain with an npm store (`public:npmjs`) and a PyPI store (`public:pypi`), both upstreams of the repository builds read from | [`terraform/modules/codeartifact`](terraform/modules/codeartifact) |
+| A pipeline that builds the app and pushes the Docker image to ECR | CodePipeline (GitHub source) → CodeBuild builds `app/` and pushes it to ECR | [`terraform/modules/pipeline`](terraform/modules/pipeline), [`app/`](app) |
+| ECR with Image Scanning on | `scan_on_push = true` | [`terraform/modules/ecr`](terraform/modules/ecr) |
+| ECR with Tag Immutability on | `image_tag_mutability = "IMMUTABLE"`, hardcoded; images are tagged with the commit ID | [`terraform/modules/ecr`](terraform/modules/ecr) |
+| **The build must fail on High or Critical vulnerabilities** | Two gates in the buildspec, threshold hardcoded to `HIGH,CRITICAL`: Trivy scans before the push, then ECR's scan-on-push findings are checked after it | [`terraform/modules/pipeline/buildspec.yml`](terraform/modules/pipeline/buildspec.yml) |
+| RDS database in us-east-1 | Encrypted, private PostgreSQL in two private subnets, password in Secrets Manager | [`terraform/modules/rds`](terraform/modules/rds), [`terraform/modules/vpc`](terraform/modules/vpc) |
+| AWS Backup daily snapshots, copied to us-west-2 | Daily plan (03:00 UTC) with a `copy_action` to a vault in us-west-2 | [`terraform/modules/backup-dr`](terraform/modules/backup-dr), [`terraform/modules/dr-target`](terraform/modules/dr-target) |
 | Simulate a region failure by deleting the primary | Runbook Phase 2, guarded by a `Project` tag check | [`docs/dr-drill-runbook.md`](docs/dr-drill-runbook.md) |
-| Restore in us-west-2 from the copied backup, within 30 minutes | A subnet group, security group and vault are pre-built in us-west-2, so the restore is one call; the runbook records T0 and T1 | [`modules/dr-target`](modules/dr-target), [`docs/dr-drill-runbook.md`](docs/dr-drill-runbook.md) |
+| Restore in us-west-2 from the copied backup, within 30 minutes | A subnet group, security group and vault are pre-built in us-west-2, so the restore is one call; the runbook records T0 and T1 | [`terraform/modules/dr-target`](terraform/modules/dr-target), [`docs/dr-drill-runbook.md`](docs/dr-drill-runbook.md) |
 | Document everything | This README, a README per module, and the runbook | |
 
 ## Architecture
@@ -122,7 +122,7 @@ sequenceDiagram
 - **The copy.** The plan's daily rule copies each recovery point to a vault in us-west-2. Both
   the backups and their copies are tagged with `Project` and `CostCenter`.
 - **Ready ahead of time.** A restore needs somewhere to land, so us-west-2 already has a VPC, a
-  DB subnet group and a security group (`modules/dr-target`). That keeps the drill to one
+  DB subnet group and a security group (`terraform/modules/dr-target`). That keeps the drill to one
   restore call plus waiting for the instance, inside the 30-minute target.
 - **The drill.** [`docs/dr-drill-runbook.md`](docs/dr-drill-runbook.md) walks it step by step:
   get a backup copied (scheduled, or on demand with an explicit copy job), confirm the copy in
@@ -154,24 +154,29 @@ The AWS account is a shared sandbox, so the design keeps this project's blast ra
 
 ```text
 .
-├── main.tf                    module calls (no resources), plus a check that the regions differ
-├── providers.tf               default provider (primary) and aws.dr (DR), both with default_tags
-├── variables.tf               root inputs
-├── outputs.tf                 outputs, including everything the DR drill needs
-├── versions.tf                Terraform >= 1.5, AWS provider ~> 5.0
-├── terraform.tfvars.example   every input with example values
-├── app/                       Flask service the pipeline builds
+├── README.md
+├── .github/workflows/
+│   └── terraform.yml              CI: terraform fmt -check and validate on every pull request
+├── app/                           Flask service the pipeline builds (Dockerfile, requirements.txt)
 ├── docs/
-│   ├── dr-drill-runbook.md    the DR drill, step by step, with evidence to capture
-│   └── diagrams/              architecture diagram as code (architecture.py) and its PNG
-└── modules/
-    ├── vpc/                   VPC, two private subnets, local-only route table
-    ├── ecr/                   immutable, scan-on-push repository with a lifecycle policy
-    ├── codeartifact/          domain, npm and PyPI stores, the repository builds read from
-    ├── pipeline/              CodePipeline, CodeBuild, buildspec.yml with both gates
-    ├── rds/                   encrypted, private PostgreSQL
-    ├── backup-dr/             vault, daily plan with cross-region copy, IAM role, tag selection
-    └── dr-target/             DR vault, DB subnet group and security group in us-west-2
+│   ├── dr-drill-runbook.md        the DR drill, step by step, with evidence to capture
+│   └── diagrams/                  architecture diagram as code (architecture.py) and its PNG
+└── terraform/                     all infrastructure; run Terraform from here
+    ├── main.tf                    module calls (no resources), plus a check that the regions differ
+    ├── providers.tf               default provider (primary) and aws.dr (DR), both with default_tags
+    ├── variables.tf               root inputs
+    ├── outputs.tf                 outputs, including everything the DR drill needs
+    ├── versions.tf                Terraform >= 1.5, AWS provider ~> 5.0
+    ├── .terraform.lock.hcl        provider versions and checksums, committed so every run matches
+    ├── terraform.tfvars.example   every input with example values
+    └── modules/
+        ├── vpc/                   VPC, two private subnets, local-only route table
+        ├── ecr/                   immutable, scan-on-push repository with a lifecycle policy
+        ├── codeartifact/          domain, npm and PyPI stores, the repository builds read from
+        ├── pipeline/              CodePipeline, CodeBuild, buildspec.yml with both gates
+        ├── rds/                   encrypted, private PostgreSQL
+        ├── backup-dr/             vault, daily plan with cross-region copy, IAM role, tag selection
+        └── dr-target/             DR vault, DB subnet group and security group in us-west-2
 ```
 
 | Module | Region | Purpose |
@@ -214,8 +219,9 @@ Nothing below has been run yet. Every step that calls AWS is the repo owner's to
 ### Steps
 
 ```bash
+cd terraform
 cp terraform.tfvars.example terraform.tfvars   # set cost_center; the rest match the brief
-terraform init
+terraform init                                 # uses the committed .terraform.lock.hcl
 terraform plan -out=tfplan                     # read it: it should only create resources
 terraform apply tfplan
 ```
@@ -229,12 +235,12 @@ After the apply:
    (`/aws/codebuild/<project>`).
 3. **Run the DR drill** with [`docs/dr-drill-runbook.md`](docs/dr-drill-runbook.md).
 
-Terraform state is local (no remote backend is configured). Keep `terraform.tfstate` safe: it
-is the only record of what was created. For anything longer-lived than a lab, add an S3 backend.
+Terraform state is local (no remote backend is configured), in `terraform/terraform.tfstate`.
+Keep it safe: it is the only record of what was created. For anything longer-lived than a lab, add an S3 backend.
 
 ## Configuration
 
-All inputs are in [`terraform.tfvars.example`](terraform.tfvars.example). The main ones:
+All inputs are in [`terraform/terraform.tfvars.example`](terraform/terraform.tfvars.example). The main ones:
 
 | Variable | Default | Notes |
 |---|---|---|
