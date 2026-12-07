@@ -41,38 +41,14 @@ Lab brief: [FinCorp.md](https://github.com/AmaliTech-Training-Academy/DevOps-Lab
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  dev[Developer] -->|git push| gh[(GitHub repo)]
+![FinCorp architecture: artifact pipeline in us-east-1, RDS with AWS Backup copying to a DR vault in us-west-2](docs/diagrams/architecture.png)
 
-  subgraph east["us-east-1 (primary)"]
-    direction TB
-    cp[CodePipeline] --> cb[CodeBuild]
-    ca[(CodeArtifact<br/>npm + PyPI proxy)]
-    ecr[(ECR<br/>immutable tags<br/>scan on push)]
-    subgraph vpc1["VPC: 2 private subnets, no internet route"]
-      rds[(RDS PostgreSQL<br/>encrypted, private)]
-    end
-    bak[AWS Backup<br/>daily plan + vault]
-  end
+The diagram uses the official AWS architecture icons and is drawn as code with the Python
+[`diagrams`](https://diagrams.mingrammer.com/) library: [`docs/diagrams/architecture.py`](docs/diagrams/architecture.py).
+To regenerate it after an architecture change (needs Graphviz on `PATH`):
 
-  subgraph west["us-west-2 (DR)"]
-    direction TB
-    drvault[(DR backup vault)]
-    subgraph vpc2["VPC: 2 private subnets, no internet route"]
-      sng[DB subnet group<br/>+ security group]
-      restored[(Restored RDS<br/>during the drill)]
-    end
-  end
-
-  gh -->|CodeStar connection| cp
-  cb -->|pip install| ca
-  ca -->|cache misses| pub[(Public npm / PyPI)]
-  cb -->|push if both gates pass| ecr
-  bak -->|backs up, by tag| rds
-  bak -->|cross-region copy| drvault
-  drvault -.->|restore in the drill| restored
-  sng -.-> restored
+```bash
+uv run --no-project --python 3.12 --with diagrams python docs/diagrams/architecture.py
 ```
 
 Everything is in one Terraform root with two AWS providers: the default one for us-east-1 and
@@ -186,7 +162,8 @@ The AWS account is a shared sandbox, so the design keeps this project's blast ra
 ├── terraform.tfvars.example   every input with example values
 ├── app/                       Flask service the pipeline builds
 ├── docs/
-│   └── dr-drill-runbook.md    the DR drill, step by step, with evidence to capture
+│   ├── dr-drill-runbook.md    the DR drill, step by step, with evidence to capture
+│   └── diagrams/              architecture diagram as code (architecture.py) and its PNG
 └── modules/
     ├── vpc/                   VPC, two private subnets, local-only route table
     ├── ecr/                   immutable, scan-on-push repository with a lifecycle policy
